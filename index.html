@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Radar">
+<title>Aktien-Radar</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--tx:#14171c;--mu:#667085;--ac:#1d5bd6;--up:#107a3e;--dn:#c0262d;--ln:#e3e6ea}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#191c22;--tx:#eef0f3;--mu:#98a2b3;--ac:#6c9bff;--up:#4cc986;--dn:#ff7077;--ln:#2a2f38}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:env(safe-area-inset-top) 16px 40px;max-width:760px;margin-inline:auto}
+h1{font-size:24px;margin:16px 0 4px}
+.mu{color:var(--mu);font-size:13px}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:14px;padding:12px 14px;margin:10px 0}
+input{width:100%;font-size:16px;padding:10px;border-radius:10px;border:1px solid var(--ln);background:var(--bg);color:var(--tx);margin:4px 0 8px}
+button{font-size:16px;padding:10px 14px;border:0;border-radius:10px;background:var(--ac);color:#fff;margin:4px 6px 4px 0}
+button.s{background:transparent;color:var(--ac);border:1px solid var(--ln)}
+.row{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.score{font-size:22px;font-weight:700;min-width:44px;text-align:right}
+.up{color:var(--up)}.dn{color:var(--dn)}
+summary{list-style:none;cursor:pointer}summary::-webkit-details-marker{display:none}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:4px 12px;font-size:14px;margin-top:8px}
+.tag{display:inline-block;font-size:12px;border:1px solid var(--ln);border-radius:99px;padding:1px 8px;margin:4px 4px 0 0}
+</style>
+</head>
+<body>
+<h1>Aktien-Radar</h1>
+<div class="mu">US-Aktien · Tagesschlusskurse · keine Anlageberatung</div>
+<details class="card" id="set"><summary><b>Einstellungen</b></summary>
+<p class="mu">Kostenlose Schlüssel: massive.com (Pflicht, Plan „Stocks Basic“) und finnhub.io (optional, Quartalstermine). Sie bleiben nur auf diesem Gerät.</p>
+<input id="km" placeholder="Massive API-Key" autocapitalize="off" autocorrect="off">
+<input id="kf" placeholder="Finnhub API-Key (optional)" autocapitalize="off" autocorrect="off">
+<button id="save">Speichern</button><button class="s" id="wipe">Kursdaten löschen</button>
+</details>
+<button id="go">Daten laden / aktualisieren</button><button class="s" id="demo">Demo ansehen</button>
+<div class="mu" id="st"></div>
+<div class="card" id="bt" hidden></div>
+<div id="list"></div>
+<script>
+// ---------- Berechnungen ----------
+const ema=(a,n)=>{const k=2/(n+1),o=[a[0]];for(let i=1;i<a.length;i++)o.push(a[i]*k+o[i-1]*(1-k));return o};
+function rsi(c,n=14){const o=Array(c.length).fill(null);let g=0,l=0;for(let i=1;i<c.length;i++){const d=c[i]-c[i-1],u=Math.max(d,0),v=Math.max(-d,0);if(i<=n){g+=u/n;l+=v/n}else{g=(g*(n-1)+u)/n;l=(l*(n-1)+v)/n}if(i>=n)o[i]=l===0?(g===0?50:100):100-100/(1+g/l)}return o}
+// Reihe: Array von [close, high, low, volume], alt -> neu
+function prep(b){const c=b.map(x=>x[0]);const m12=ema(c,12),m26=ema(c,26),macd=m12.map((v,i)=>v-m26[i]);return{b,c,e20:ema(c,20),e50:ema(c,50),e200:ema(c,200),rsi:rsi(c),macd,sig:ema(macd,9)}}
+function evalAt(p,i){
+ if(i<60)return null;const {b,c}=p;
+ for(let j=i-59;j<=i;j++){const r=c[j]/c[j-1];if(r>1.8||r<0.55)return null} // möglicher Split oder Extremsprung
+ const chg=n=>(c[i]/c[i-n]-1)*100;
+ let av=0,hi=0,atr=0;for(let j=i-20;j<i;j++){av+=b[j][3]/20}
+ for(let j=i-60;j<i;j++)hi=Math.max(hi,b[j][1]);
+ for(let j=i-13;j<=i;j++)atr+=Math.max(b[j][1]-b[j][2],Math.abs(b[j][1]-c[j-1]),Math.abs(b[j][2]-c[j-1]))/14;
+ const rv=av?b[i][3]/av:0,d1=chg(1),d5=chg(5),d20=chg(20),d60=chg(60),r=p.rsi[i],tags=[];
+ const has200=i>=199;
+ let tech=0; // max 40
+ if(c[i]>p.e20[i])tech+=8;if(p.e20[i]>p.e50[i])tech+=8;if(has200&&c[i]>p.e200[i])tech+=8;
+ if(p.macd[i]>p.sig[i])tech+=8;if(r>=50&&r<=70&&r>p.rsi[i-3])tech+=8;
+ for(let j=i-2;j<=i;j++)if(p.e20[j]>p.e50[j]&&p.e20[j-1]<=p.e50[j-1])tags.push("EMA20 kreuzt EMA50");
+ let vol=d1>0?Math.max(0,Math.min(30,(rv-1)*15)):0; // max 30
+ if(rv>=2)tags.push("Volumen "+rv.toFixed(1)+"×");
+ let mom=0; // max 20
+ if(d5>0)mom+=7;if(d20>0)mom+=7;if(d60>0)mom+=6;
+ const dist=(hi/c[i]-1)*100;let brk=0; // max 10
+ if(dist<0){brk=10;tags.push("Ausbruch über 60-Tage-Hoch")}else if(dist<=3){brk=6;tags.push("Knapp unter Widerstand")}
+ if(r>75)tags.push("RSI überhitzt");
+ return{score:Math.round(tech+vol+mom+brk),close:c[i],d1,d5,d20,d60,rv,rsi:r,dist,atr:atr/c[i]*100,has200,tags,parts:[tech,Math.round(vol),mom,brk]}
+}
+// days: [{d, q:{SYM:[c,h,l,v]}}] alt -> neu
+function analyse(days,names){
+ const last=days[days.length-1],rows=[],hist={};
+ for(const s in last.q){
+  if(names&&!names[s])continue;
+  const x=last.q[s];if(x[0]<5||x[0]*x[3]<1e7)continue;
+  const b=[],ix=[];days.forEach((day,k)=>{if(day.q[s]){b.push(day.q[s]);ix.push(k)}});
+  if(b.length<61||b.length<days.length*0.95)continue;
+  const p=prep(b),now=evalAt(p,b.length-1);if(!now)continue;
+  rows.push({sym:s,name:(names&&names[s])||"",...now});
+  // Rückblick: alle 5 Handelstage, ohne Überlappung
+  for(let i=b.length-6;i>=60;i-=5){
+   if(ix[i+5]-ix[i]!==5)continue;const e=evalAt(p,i);if(!e)continue;
+   const lq=b[i][0]>=5&&b[i][0]*b[i][3]>=1e7;if(!lq)continue;
+   (hist[ix[i]]??=[]).push([e.score,(b[i+5][0]/b[i][0]-1)*100]);
+  }
+ }
+ rows.sort((a,z)=>z.score-a.score||z.rv-a.rv);
+ const mk=()=>({n:0,up:0,p5:0,m5:0,sum:0}),top=mk(),all=mk();let periods=0;
+ const add=(o,r)=>{o.n++;o.sum+=r;if(r>0)o.up++;if(r>=5)o.p5++;if(r<=-5)o.m5++};
+ for(const k in hist){const h=hist[k];if(h.length<40)continue;periods++;h.sort((a,z)=>z[0]-a[0]);h.forEach((x,i)=>{add(all,x[1]);if(i<20)add(top,x[1])})}
+ return{date:last.d,top:rows.slice(0,20),count:rows.length,bt:{top,all,periods}}
+}
+// ---------- App ----------
+if(typeof document!=="undefined"){
+const $=id=>document.getElementById(id),API="https://api.massive.com";
+const ls={get:k=>{try{return localStorage.getItem(k)||""}catch{return""}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}};
+const say=t=>$("st").textContent=t,sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const esc=s=>String(s).replace(/[&<>"]/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[m]));
+let db,lastCall=0,busy=false;
+const open=()=>new Promise((ok,no)=>{const r=indexedDB.open("radar",1);r.onupgradeneeded=()=>{r.result.createObjectStore("days",{keyPath:"d"});r.result.createObjectStore("meta")};r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const rq=(store,mode,fn)=>new Promise((ok,no)=>{const r=fn(db.transaction(store,mode).objectStore(store));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function api(url){
+ for(let t=0;t<4;t++){
+  await sleep(Math.max(0,lastCall+13000-Date.now()));lastCall=Date.now();
+  const r=await fetch(url+(url.includes("?")?"&":"?")+"apiKey="+encodeURIComponent(ls.get("km")));
+  if(r.status===429){say("Limit erreicht, warte 60 s …");await sleep(60000);continue}
+  if(r.status===401)throw Error("Massive-Key ist ungültig.");
+  return{status:r.status,j:await r.json()};
+ }
+ throw Error("Zu viele Anfragen, bitte später erneut.");
+}
+async function getNames(){
+ const c=await rq("meta","readonly",s=>s.get("names"));
+ if(c&&Date.now()-c.t<7*864e5)return c.n;
+ const n={};
+ for(const type of["CS","ADRC"]){let u=`${API}/v3/reference/tickers?market=stocks&type=${type}&active=true&limit=1000`;
+  while(u){say(`Lade Aktienliste … ${Object.keys(n).length}`);const{status,j}=await api(u);if(status!==200)throw Error(j.message||j.error||"Aktienliste nicht abrufbar");j.results.forEach(x=>n[x.ticker]=x.name);u=j.next_url}}
+ await rq("meta","readwrite",s=>s.put({t:Date.now(),n},"names"));return n;
+}
+// Letzter abgeschlossener US-Tag und älter
+function weekdays(n){const out=[],t=new Date(new Date().toLocaleDateString("en-CA",{timeZone:"America/New_York"})+"T12:00:00Z");while(out.length<n){t.setUTCDate(t.getUTCDate()-1);if(t.getUTCDay()%6)out.push(t.toISOString().slice(0,10))}return out}
+const stored=async()=>(await rq("days","readonly",s=>s.getAll())).filter(x=>Object.keys(x.q).length);
+async function load(){
+ if(busy)return;if(!ls.get("km")){$("set").open=true;say("Bitte zuerst den Massive-Key speichern.");return}
+ busy=true;let lock;try{lock=await navigator.wakeLock?.request("screen")}catch{}
+ try{
+  const names=await getNames(),have=new Set(await rq("days","readonly",s=>s.getAllKeys())),need=weekdays(270).filter(d=>!have.has(d));
+  let done=0;
+  for(const d of need){
+   say(`Lade ${d} (${done+1}/${need.length}), noch ca. ${Math.ceil((need.length-done)*13/60)} Min. App offen lassen.`);
+   const{status,j}=await api(`${API}/v2/aggs/grouped/locale/us/market/stocks/${d}?adjusted=true`);done++;
+   if(status===200){const q={};(j.results||[]).forEach(x=>{if(names[x.T]&&x.c*x.v>=2e6)q[x.T]=[x.c,x.h,x.l,x.v]});await rq("days","readwrite",s=>s.put({d,q}))}
+   else if(status!==403)throw Error(j.message||j.error||"Fehler "+status);
+   if(done===70||done===need.length-1)await show(names);
+  }
+  await show(names);say("Fertig.");
+ }catch(e){say("Abgebrochen: "+e.message+" Erneut tippen setzt fort.")}
+ finally{busy=false;lock?.release()}
+}
+async function earnings(){
+ const k=ls.get("kf");if(!k)return{};
+ const f=new Date(),t=new Date(Date.now()+14*864e5),iso=x=>x.toISOString().slice(0,10);
+ try{const r=await fetch(`https://finnhub.io/api/v1/calendar/earnings?from=${iso(f)}&to=${iso(t)}&token=${encodeURIComponent(k)}`);if(!r.ok)return{};const o={};((await r.json()).earningsCalendar||[]).sort((a,b)=>b.date.localeCompare(a.date)).forEach(x=>o[x.symbol]=x.date);return o}catch{return{}}
+}
+async function show(names,demoDays){
+ const days=demoDays||await stored();
+ if(days.length<61){if(days.length)say(`Erst ${days.length} Handelstage gespeichert, mindestens 61 nötig.`);return}
+ const r=analyse(days,names),ev=demoDays?{}:await earnings();
+ const pc=v=>`<span class="${v>=0?"up":"dn"}">${v>=0?"+":""}${v.toFixed(1)} %</span>`;
+ $("list").innerHTML=`<p class="mu">${demoDays?"<b>DEMO mit erfundenen Zahlen</b> · ":""}Stand ${r.date} · ${r.count} liquide Aktien geprüft · ${days.length} Handelstage</p>`+r.top.map((x,i)=>`<details class="card"><summary><div class="row"><div><b>${i+1}. ${esc(x.sym)}</b> <span class="mu">${esc(x.name.slice(0,30))}</span><br>$${x.close.toFixed(2)} ${pc(x.d1)}</div><div class="score">${x.score}</div></div>${x.tags.map(t=>`<span class="tag">${t}</span>`).join("")}${ev[x.sym]?`<span class="tag">Zahlen ${esc(ev[x.sym])}</span>`:""}</summary><div class="g"><div>5 Tage ${pc(x.d5)}</div><div>20 Tage ${pc(x.d20)}</div><div>60 Tage ${pc(x.d60)}</div><div>Rel. Volumen ${x.rv.toFixed(1)}×</div><div>RSI ${x.rsi.toFixed(0)}</div><div>ATR ${x.atr.toFixed(1)} %</div><div>${x.dist<0?"Über 60-T-Hoch":"Bis 60-T-Hoch "+x.dist.toFixed(1)+" %"}</div><div>${x.has200?"EMA200 berücksichtigt":"EMA200 fehlt noch"}</div></div><p class="mu">Punkte: Technik ${x.parts[0]}/40 · Volumen ${x.parts[1]}/30 · Momentum ${x.parts[2]}/20 · Ausbruch ${x.parts[3]}/10</p></details>`).join("");
+ const{top,all,periods}=r.bt,f=(a,o)=>o.n?(a/o.n*100).toFixed(0)+" %":"–";
+ $("bt").hidden=false;
+ $("bt").innerHTML=periods?`<b>${demoDays?"DEMO · ":""}Rückblick: 5 Handelstage danach</b><div class="mu">${periods} Zeiträume · Top 20 gegen alle Aktien</div><div class="g"><div>Im Plus</div><div>${f(top.up,top)} / ${f(all.up,all)}</div><div>Mind. +5 %</div><div>${f(top.p5,top)} / ${f(all.p5,all)}</div><div>Mind. −5 %</div><div>${f(top.m5,top)} / ${f(all.m5,all)}</div><div>Schnitt</div><div>${(top.sum/top.n).toFixed(2)} % / ${(all.sum/all.n).toFixed(2)} %</div></div><p class="mu">Ohne Kosten und Steuern. Verzerrt, weil nur heute noch gehandelte, liquide Aktien zählen. Keine Vorhersage.</p>`:`<span class="mu">Für den Rückblick fehlen noch Daten.</span>`;
+}
+function demo(){
+ let z=7;const rnd=()=>(z=(z*16807)%2147483647)/2147483647,days=[...Array(220)].map((_,i)=>({d:"Demotag "+(i+1),q:{}}));
+ for(let s=1;s<=80;s++){let c=20+rnd()*200;const tr=(rnd()-.5)*.004;days.forEach(day=>{c*=1+tr+(rnd()-.5)*.04;day.q["DEMO"+s]=[c,c*1.015,c*.985,1e6*(.5+rnd()+(rnd()>.95?3:0))]})}
+ show(null,days);
+}
+$("km").value=ls.get("km");$("kf").value=ls.get("kf");
+$("save").onclick=()=>{ls.set("km",$("km").value.trim());ls.set("kf",$("kf").value.trim());$("set").open=false;say("Gespeichert.")};
+$("go").onclick=load;$("demo").onclick=demo;
+$("wipe").onclick=async()=>{if(busy||!confirm("Gespeicherte Kursdaten löschen?"))return;await rq("days","readwrite",s=>s.clear());$("list").innerHTML="";$("bt").hidden=true;say("Gelöscht.")};
+open().then(async d=>{db=d;const c=await rq("meta","readonly",s=>s.get("names"));if(c)await show(c.n)}).catch(()=>say("Speicher nicht verfügbar (privater Modus?)."));
+}
+</script>
+</body>
+</html>
